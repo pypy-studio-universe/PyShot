@@ -11,15 +11,15 @@
   <a href="#install">Install</a> ·
   <a href="#how-to-use">How to use</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
-  <a href="media/pyshot-intro.mp4">Watch the video</a> ·
+  <a href="https://github.com/ThietTruong/PyShot/raw/main/media/pyshot-intro.mp4">Intro video</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
 
 <p align="center">
-  <a href="media/pyshot-intro.mp4"><img src="docs/images/preview.gif" alt="PyShot capturing an area, marking it up and recording a GIF" width="800"></a>
+  <a href="https://github.com/ThietTruong/PyShot/raw/main/media/pyshot-intro.mp4"><img src="docs/images/preview.gif" alt="PyShot capturing an area, marking it up and recording a GIF" width="800"></a>
 </p>
 
-<p align="center"><a href="media/pyshot-intro.mp4">▶ Watch the 33-second intro with sound</a></p>
+<p align="center"><a href="https://github.com/ThietTruong/PyShot/raw/main/media/pyshot-intro.mp4">Download the full 33-second intro with sound</a> (MP4, 3.7 MB)</p>
 
 PyShot lives in the menu bar. Every capture appears as a small **Quick Access card on the left side of
 the screen**, where you can copy it, save it, drag it into another app, mark it up, pin it or upload it.
