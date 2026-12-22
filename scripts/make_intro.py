@@ -415,15 +415,15 @@ def sample_app(p: QPainter):
     return plot, pts
 
 
-def menubar(p: QPainter, mark: QImage, rec_secs: float | None = None, icons_img=None):
+def menubar(p: QPainter, mark: QImage, rec_secs: float | None = None, icons_img=None, app="Analytics"):
     p.save()
     p.fillRect(QRectF(0, 0, W, 34), QColor(255, 255, 255, 150))
     p.fillRect(QRectF(0, 34, W, 1), QColor(0, 0, 0, 22))
     p.setPen(QColor("#1D1D1F"))
     p.setFont(font(16))
-    p.drawText(QPointF(22, 23), "Analytics")
+    p.drawText(QPointF(22, 23), app)
     p.setFont(font(16, "Medium"))
-    x = 22 + text_w(font(16), "Analytics") + 26
+    x = 22 + text_w(font(16), app) + 26
     for m in ("File", "Edit", "View", "Window", "Help"):
         p.drawText(QPointF(x, 23), m)
         x += text_w(font(16, "Medium"), m) + 24
@@ -900,7 +900,7 @@ class Film:
         p.restore()
 
     # ------------------------------------------------ scenes 2–4: the desktop
-    def desktop_scene(self, p, t, stage_only=False):
+    def desktop_scene(self, p, t, stage_only=False, captions=True, cards=True):
         """`stage_only`: just the desktop and its card, without pointer and captions."""
         a = self.a
         in_editor = 9.2 <= t < 15.4
@@ -1001,7 +1001,8 @@ class Film:
                         a.hud_logical.width() * 1.2, a.hud_logical.height() * 1.2)
             draw_image(p, a.hud_steps[i], hr, ease_out(prog(t, 20.1, 20.2)) * (1 - prog(t, 20.65, 20.75)))
         # ---- Quick Access cards (left side)
-        self.cards(p, t)
+        if cards:
+            self.cards(p, t)
         # ---- editor
         if in_editor:
             if t < 14.85:
@@ -1030,11 +1031,12 @@ class Film:
         if stage_only:
             return
         # ---- captions
-        caption(p, t, 4.85, 7.45, "Capture any area", "⌃⇧4")
-        caption(p, t, 7.7, 9.4, "Quick Access keeps every shot at hand")
-        caption(p, t, 10.0, 14.8, "Mark it up with the tools you know")
-        caption(p, t, 15.35, SHARE_AT, "Done. Now share it.")
-        caption(p, t, 16.55, 20.9, "Record your screen as video or GIF", "⌃⇧6")
+        if captions:
+            caption(p, t, 4.85, 7.45, "Capture any area", "⌃⇧4")
+            caption(p, t, 7.7, 9.4, "Quick Access keeps every shot at hand")
+            caption(p, t, 10.0, 14.8, "Mark it up with the tools you know")
+            caption(p, t, 15.35, SHARE_AT, "Done. Now share it.")
+            caption(p, t, 16.55, 20.9, "Record your screen as video or GIF", "⌃⇧6")
         # ---- pointer
         vis = prog(t, 4.6, 4.9) * (1 - prog(t, 20.85, 21.0))
         if vis > 0:
@@ -1050,7 +1052,7 @@ class Film:
             p.restore()
 
     # ------------------------------------------------ the sharing chapter
-    def share_scene(self, p, s):
+    def share_scene(self, p, s, captions=True):
         """`s` seconds into the chapter. The desktop stands still; everything new is drawn on top."""
         a, r0 = self.a, self.card_rect
         self.desktop_scene(p, SHARE_AT, stage_only=True)
@@ -1149,11 +1151,12 @@ class Film:
                         a.hud_logical.width() * 1.4, a.hud_logical.height() * 1.4)
             draw_image(p, a.hud_updated, hr, ha)
         # ---- captions
-        caption(p, s, 0.1, 2.75, "Share it with your own Google Drive")
-        caption(p, s, 2.95, 4.5, "The link is on your clipboard")
-        caption(p, s, 4.95, 6.6, "Everything you shared, in one place")
-        caption(p, s, 6.75, 10.95, "Edit it, and the link stays the same")
-        caption(p, s, 11.1, 13.4, "Turn a link off or delete it any time")
+        if captions:
+            caption(p, s, 0.1, 2.75, "Share it with your own Google Drive")
+            caption(p, s, 2.95, 4.5, "The link is on your clipboard")
+            caption(p, s, 4.95, 6.6, "Everything you shared, in one place")
+            caption(p, s, 6.75, 10.95, "Edit it, and the link stays the same")
+            caption(p, s, 11.1, 13.4, "Turn a link off or delete it any time")
         # ---- pointer
         keys = [(0.0, QPointF(1240, 700)), (0.75, cloud), (4.6, cloud), (5.85, tile), (6.25, tile), (6.9, edit),
                 (7.3, edit), (8.05, stamp), (8.45, stamp), (9.0, done), (9.35, done), (10.9, tile2), (11.4, tile2),
@@ -1378,121 +1381,128 @@ def note_hz(midi):
     return 440.0 * 2 ** ((midi - 69) / 12)
 
 
-def synth_audio(path: Path):
-    n = int(DUR * SR)
-    t = np.arange(n) / SR
-    out = np.zeros(n)
-    rng = np.random.default_rng(7)
-    # warm pad: four chords with long cross-fades
-    chords = [(0.0, (48, 55, 59, 62, 64)), (8.25, (45, 52, 55, 59, 60)), (SHARE_AT, (41, 48, 52, 55, 57)),
-              (SHARE_AT + 4.6, (43, 50, 55, 59, 62)), (SHARE_AT + 9.4, (45, 52, 55, 59, 64)),
-              (at(17.5), (41, 48, 52, 55, 57)), (at(24.75), (43, 50, 55, 59, 62)), (at(29.4), (36, 48, 55, 59, 64))]
-    for i, (start, notes) in enumerate(chords):
-        end = chords[i + 1][0] if i + 1 < len(chords) else DUR
-        env = np.clip((t - start + 0.6) / 1.2, 0, 1) * np.clip((end + 0.6 - t) / 1.2, 0, 1)
-        env = np.sin(env * np.pi / 2) ** 2
-        for m in notes:
-            f = note_hz(m)
-            for det, amp in ((-0.0025, 0.5), (0.0025, 0.5), (1.0, 0.0)):
-                if amp:
-                    out += env * amp * 0.034 * np.sin(2 * np.pi * f * (1 + det) * t + rng.uniform(0, 6))
-            out += env * 0.006 * np.sin(2 * np.pi * 2 * f * t)
-    out *= 1 + 0.08 * np.sin(2 * np.pi * 0.18 * t)
+class Sound:
+    """A soft pad with small interface sounds on top, all synthesized."""
 
-    def place(start, sig):
+    def __init__(self, dur: float):
+        self.dur, self.n = dur, int(dur * SR)
+        self.t = np.arange(self.n) / SR
+        self.out = np.zeros(self.n)
+        self.rng = np.random.default_rng(7)
+
+    def pad(self, chords):
+        """[(start, midi notes)]: long chords that cross-fade into each other."""
+        t = self.t
+        for i, (start, notes) in enumerate(chords):
+            end = chords[i + 1][0] if i + 1 < len(chords) else self.dur
+            env = np.clip((t - start + 0.6) / 1.2, 0, 1) * np.clip((end + 0.6 - t) / 1.2, 0, 1)
+            env = np.sin(env * np.pi / 2) ** 2
+            for m in notes:
+                f = note_hz(m)
+                for det in (-0.0025, 0.0025):
+                    self.out += env * 0.017 * np.sin(2 * np.pi * f * (1 + det) * t + self.rng.uniform(0, 6))
+                self.out += env * 0.006 * np.sin(2 * np.pi * 2 * f * t)
+        self.out *= 1 + 0.08 * np.sin(2 * np.pi * 0.18 * t)
+
+    def place(self, start, sig):
         i = int(start * SR)
-        j = min(n, i + len(sig))
-        out[i:j] += sig[: j - i]
+        j = min(self.n, i + len(sig))
+        self.out[i:j] += sig[: j - i]
 
-    def chime(start, f, amp=0.13, tau=0.9):
+    def chime(self, start, f, amp=0.13, tau=0.9):
         tt = np.arange(int(2.5 * SR)) / SR
-        s = (np.sin(2 * np.pi * f * tt) + 0.28 * np.sin(2 * np.pi * 2 * f * tt) + 0.1 * np.sin(2 * np.pi * 3.01 * f * tt))
-        place(start, amp * s * np.exp(-tt / tau) * np.clip(tt / 0.004, 0, 1))
+        s = (np.sin(2 * np.pi * f * tt) + 0.28 * np.sin(2 * np.pi * 2 * f * tt)
+             + 0.1 * np.sin(2 * np.pi * 3.01 * f * tt))
+        self.place(start, amp * s * np.exp(-tt / tau) * np.clip(tt / 0.004, 0, 1))
 
-    def pop(start, amp=0.10):
+    def pop(self, start, amp=0.10):
         tt = np.arange(int(0.12 * SR)) / SR
         f = 820 * np.exp(-tt * 9)
-        place(start, amp * np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-tt / 0.035))
+        self.place(start, amp * np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-tt / 0.035))
 
-    def tick(start, amp=0.06, f=2100):
+    def tick(self, start, amp=0.06, f=2100):
         tt = np.arange(int(0.05 * SR)) / SR
-        place(start, amp * np.sin(2 * np.pi * f * tt) * np.exp(-tt / 0.008))
+        self.place(start, amp * np.sin(2 * np.pi * f * tt) * np.exp(-tt / 0.008))
 
-    def shutter(start):
+    def shutter(self, start):
         for k, d in enumerate((0.0, 0.07)):
             tt = np.arange(int(0.06 * SR)) / SR
-            noise = rng.standard_normal(len(tt))
-            noise = np.convolve(noise, np.ones(6) / 6, mode="same")
-            place(start + d, (0.32 - 0.1 * k) * noise * np.exp(-tt / 0.006))
-            place(start + d, 0.18 * np.sin(2 * np.pi * 140 * tt) * np.exp(-tt / 0.025))
+            noise = np.convolve(self.rng.standard_normal(len(tt)), np.ones(6) / 6, mode="same")
+            self.place(start + d, (0.32 - 0.1 * k) * noise * np.exp(-tt / 0.006))
+            self.place(start + d, 0.18 * np.sin(2 * np.pi * 140 * tt) * np.exp(-tt / 0.025))
 
-    def key(start):
+    def key(self, start, amp=1.0):
         tt = np.arange(int(0.04 * SR)) / SR
-        noise = np.convolve(rng.standard_normal(len(tt)), np.ones(4) / 4, mode="same")
-        place(start, 0.16 * noise * np.exp(-tt / 0.004) + 0.05 * np.sin(2 * np.pi * 3200 * tt) * np.exp(-tt / 0.01))
+        noise = np.convolve(self.rng.standard_normal(len(tt)), np.ones(4) / 4, mode="same")
+        self.place(start, amp * (0.16 * noise * np.exp(-tt / 0.004)
+                                 + 0.05 * np.sin(2 * np.pi * 3200 * tt) * np.exp(-tt / 0.01)))
 
-    def whoosh(start, dur=0.6, amp=0.05):
+    def whoosh(self, start, dur=0.6, amp=0.05):
         m = int(dur * SR)
-        noise = rng.standard_normal(m)
-        spec = np.fft.rfft(noise)
-        freqs = np.fft.rfftfreq(m, 1 / SR)
-        spec *= np.exp(-((freqs - 900) / 700) ** 2)
+        spec = np.fft.rfft(self.rng.standard_normal(m))
+        spec *= np.exp(-((np.fft.rfftfreq(m, 1 / SR) - 900) / 700) ** 2)
         s = np.fft.irfft(spec, m)
         s /= np.abs(s).max() + 1e-9
-        env = np.sin(np.linspace(0, np.pi, m)) ** 2
-        place(start, amp * s * env)
+        self.place(start, amp * s * np.sin(np.linspace(0, np.pi, m)) ** 2)
 
-    chime(1.95, note_hz(79))
-    chime(2.12, note_hz(83), 0.09)
-    whoosh(4.2)
-    shutter(7.0)
-    pop(7.45)
-    tick(8.92)
-    whoosh(9.2, 0.7, 0.04)
+    def save(self, path: Path):
+        out = self.out * np.clip(self.t / 0.6, 0, 1) * np.clip((self.dur - self.t) / 1.4, 0, 1)
+        out *= 0.89 / (np.abs(out).max() + 1e-9)
+        pcm = (np.clip(np.stack([out, out], axis=1), -1, 1) * 32767).astype("<i2")
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.writeframes(pcm.tobytes())
+
+
+def synth_audio(path: Path):
+    snd = Sound(DUR)
+    snd.pad([(0.0, (48, 55, 59, 62, 64)), (8.25, (45, 52, 55, 59, 60)), (SHARE_AT, (41, 48, 52, 55, 57)),
+             (SHARE_AT + 4.6, (43, 50, 55, 59, 62)), (SHARE_AT + 9.4, (45, 52, 55, 59, 64)),
+             (at(17.5), (41, 48, 52, 55, 57)), (at(24.75), (43, 50, 55, 59, 62)), (at(29.4), (36, 48, 55, 59, 64))])
+    snd.chime(1.95, note_hz(79))
+    snd.chime(2.12, note_hz(83), 0.09)
+    snd.whoosh(4.2)
+    snd.shutter(7.0)
+    snd.pop(7.45)
+    snd.tick(8.92)
+    snd.whoosh(9.2, 0.7, 0.04)
     for st in (10.25, 10.95, 11.65, 12.35, 13.05):
-        pop(st - 0.05, 0.06)
-    tick(14.55)
-    whoosh(14.85, 0.6, 0.035)
-    pop(15.3)
+        snd.pop(st - 0.05, 0.06)
+    snd.tick(14.55)
+    snd.whoosh(14.85, 0.6, 0.035)
+    snd.pop(15.3)
     share = SHARE_AT
-    tick(share + 1.0)
-    whoosh(share + 1.6, 1.2, 0.025)
-    chime(share + 2.9, note_hz(84), 0.08, 0.7)
-    chime(share + 3.02, note_hz(88), 0.06, 0.7)
-    pop(share + 3.1, 0.06)
-    whoosh(share + 4.45, 0.6, 0.04)
+    snd.tick(share + 1.0)
+    snd.whoosh(share + 1.6, 1.2, 0.025)
+    snd.chime(share + 2.9, note_hz(84), 0.08, 0.7)
+    snd.chime(share + 3.02, note_hz(88), 0.06, 0.7)
+    snd.pop(share + 3.1, 0.06)
+    snd.whoosh(share + 4.45, 0.6, 0.04)
     for click in (5.98, 7.05, 9.15, 11.2, 12.0):
-        tick(share + click, 0.055)
-    whoosh(share + 7.1, 0.6, 0.035)
-    pop(share + 8.25, 0.06)
-    whoosh(share + 9.15, 0.6, 0.03)
-    chime(share + 9.75, note_hz(86), 0.06, 0.6)
-    whoosh(share + 13.25, 0.55, 0.035)
-    tick(at(17.27))
+        snd.tick(share + click, 0.055)
+    snd.whoosh(share + 7.1, 0.6, 0.035)
+    snd.pop(share + 8.25, 0.06)
+    snd.whoosh(share + 9.15, 0.6, 0.03)
+    snd.chime(share + 9.75, note_hz(86), 0.06, 0.6)
+    snd.whoosh(share + 13.25, 0.55, 0.035)
+    snd.tick(at(17.27))
     for k in range(3):
-        tick(at(17.5) + 0.27 * k, 0.07, 880)
-    tick(at(18.3), 0.09, 1320)
-    tick(at(18.75), 0.05)
-    tick(at(19.35), 0.05)
-    tick(at(20.2), 0.08, 990)
-    pop(at(20.8))
-    whoosh(at(20.95), 0.7, 0.05)
+        snd.tick(at(17.5) + 0.27 * k, 0.07, 880)
+    snd.tick(at(18.3), 0.09, 1320)
+    snd.tick(at(18.75), 0.05)
+    snd.tick(at(19.35), 0.05)
+    snd.tick(at(20.2), 0.08, 990)
+    snd.pop(at(20.8))
+    snd.whoosh(at(20.95), 0.7, 0.05)
     for i in range(6):
-        tick(at(21.55) + 0.13 * i, 0.025, 1600)
+        snd.tick(at(21.55) + 0.13 * i, 0.025, 1600)
     for i in range(3):
-        key(at(26.25) + 0.16 * i)
+        snd.key(at(26.25) + 0.16 * i)
     for i, m in enumerate((72, 76, 79, 84)):
-        chime(at(29.6) + 0.12 * i, note_hz(m), 0.08, 1.4)
-    fade = np.clip(t / 0.6, 0, 1) * np.clip((DUR - t) / 1.4, 0, 1)
-    out *= fade
-    out *= 0.89 / (np.abs(out).max() + 1e-9)
-    stereo = np.stack([out, out], axis=1)
-    pcm = (np.clip(stereo, -1, 1) * 32767).astype("<i2")
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes(pcm.tobytes())
+        snd.chime(at(29.6) + 0.12 * i, note_hz(m), 0.08, 1.4)
+    snd.save(path)
 
 
 # ---------------------------------------------------------------- main
@@ -1503,7 +1513,8 @@ def render_part(first: int, last: int, out: Path):
                              "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                              "-pix_fmt", "yuv420p", "-profile:v", "high", str(out)], stdin=subprocess.PIPE)
     for i in range(first, last):
-        proc.stdin.write(bytes(film.frame(i / FPS).constBits()))
+        img = film.frame(i / FPS)        # keep it: constBits() doesn't, and the pixels would be freed mid-copy
+        proc.stdin.write(bytes(img.constBits()))
     proc.stdin.close()
     if proc.wait() != 0:
         raise SystemExit("ffmpeg failed")

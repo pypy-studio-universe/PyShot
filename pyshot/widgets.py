@@ -66,7 +66,7 @@ class PillButton(QPushButton):
             "QPushButton:hover { background: white; }"
             if not primary else
             f"QPushButton {{ background: {icons.ACCENT}; color: white; border: none; border-radius: 13px;"
-            " padding: 5px 18px; font-weight: 600; } QPushButton:hover { background: #6A90FF; }")
+            " padding: 5px 18px; font-weight: 600; font-size: 13px; } QPushButton:hover { background: #6A90FF; }")
 
 
 class RoundIconButton(QToolButton):

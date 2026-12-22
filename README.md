@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#how-to-use">How to use</a> ·
+  <a href="docs/guide.md">Feature guide</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4">Intro video</a> ·
   <a href="LICENSE">MIT License</a>
@@ -20,6 +21,12 @@
 </p>
 
 <p align="center"><a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4">Download the full 47-second intro with sound</a> (MP4, 5.8 MB)</p>
+
+| Watch | What it covers |
+|---|---|
+| [Meet PyShot](https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4) | What the app does, in 47 seconds |
+| [Install and first steps](https://github.com/pypy-studio-universe/PyShot/raw/main/media/guides/setup.mp4) | From download to your first screenshot |
+| [Feature guide](docs/guide.md) | 12 short clips: which problem each feature solves, why you need it and how to use it |
 
 PyShot lives in the menu bar. Every capture appears as a small **Quick Access card on the left side of
 the screen**, where you can copy it, save it, drag it into another app, mark it up, pin it or upload it.
@@ -216,11 +223,12 @@ Issues and pull requests are welcome. Run the tests before you send a change; th
 .venv/bin/python -m pytest -q
 ```
 
-[CONCEPT.md](CONCEPT.md) explains the design and what each file does. The logo and the video are drawn in code:
+[CONCEPT.md](CONCEPT.md) explains the design and what each file does. The logo and the videos are drawn in code:
 
 ```bash
 .venv/bin/python scripts/make_logo.py    # writes assets/brand/
 .venv/bin/python scripts/make_intro.py   # writes media/pyshot-intro.mp4 (needs ffmpeg)
+.venv/bin/python scripts/make_guides.py  # writes media/guides/ and docs/images/guides/ (needs ffmpeg)
 ```
 
 PyShot is developed on macOS 27. The app is set to allow macOS 13 and newer, but older versions are untested,

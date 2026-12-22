@@ -473,3 +473,30 @@ def test_cloud_link_extraction():
     assert extract_link('{"data": {"link": "https://x.io/a"}}', "data.link") == "https://x.io/a"
     assert extract_link("https://x.io/b\n", "url") == "https://x.io/b"
     assert extract_link('{"files": [{"url": "https://x.io/c"}]}', "files.0.url") == "https://x.io/c"
+
+
+def test_a_command_may_open_a_dialog(qapp):
+    """`python -m pyshot --prefs` hangs up at once, while the dialog it opened is still running."""
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtNetwork import QLocalSocket
+    from pyshot.app import _receive_commands
+    name, seen = f"pyshot-test-{os.getpid()}", []
+
+    def handle(cmd):
+        dialog = QEventLoop()
+        QTimer.singleShot(30, dialog.quit)
+        dialog.exec()
+        seen.append(cmd)
+    server = _receive_commands(name, handle)
+    for _ in range(5):
+        sock = QLocalSocket()
+        sock.connectToServer(name)
+        assert sock.waitForConnected(1000)
+        sock.write(b"prefs")
+        sock.waitForBytesWritten(1000)
+        sock.disconnectFromServer()
+        wait = QEventLoop()
+        QTimer.singleShot(80, wait.quit)
+        wait.exec()
+    server.close()
+    assert seen == ["prefs"] * 5

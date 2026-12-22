@@ -815,6 +815,23 @@ def _send_to_running(command: str) -> bool:
     return True
 
 
+def _receive_commands(name: str, handle) -> QLocalServer:
+    server = QLocalServer()
+    server.listen(name)
+
+    def incoming():
+        conn = server.nextPendingConnection()
+
+        def read():
+            cmd = bytes(conn.readAll()).decode(errors="ignore")
+            # Not from in here: a command may open a dialog, and the connection is gone by the time it closes.
+            QTimer.singleShot(0, lambda: handle(cmd))
+        conn.readyRead.connect(read)
+        conn.disconnected.connect(conn.deleteLater)
+    server.newConnection.connect(incoming)
+    return server
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -843,17 +860,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = PyShotApp(qapp)
     QLocalServer.removeServer(SERVER_NAME)
-    server = QLocalServer()
-    server.listen(SERVER_NAME)
-
-    def incoming():
-        conn = server.nextPendingConnection()
-
-        def read():
-            app.handle_command(bytes(conn.readAll()).decode(errors="ignore"))
-        conn.readyRead.connect(read)
-        conn.disconnected.connect(conn.deleteLater)
-    server.newConnection.connect(incoming)
+    app.commands = _receive_commands(SERVER_NAME, app.handle_command)
 
     if command:
         QTimer.singleShot(400, lambda: app.handle_command(command))
