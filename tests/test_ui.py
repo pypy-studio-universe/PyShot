@@ -2,33 +2,12 @@
 import os
 from pathlib import Path
 
-import pytest
-
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
 SHOTS = os.environ.get("PYSHOT_SHOTS")
-
-
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance() or QApplication([])
-    yield app
-
-
-@pytest.fixture(autouse=True)
-def isolated_settings(tmp_path, monkeypatch, qapp):
-    """Keep tests away from the user's real settings and capture folder."""
-    from PySide6.QtCore import QSettings
-    from pyshot import config
-    QSettings.setDefaultFormat(QSettings.IniFormat)
-    QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(tmp_path / "settings"))
-    monkeypatch.setattr(config, "_settings", None)
-    monkeypatch.setattr(config, "CAPTURES_DIR", tmp_path / "captures")
-    yield
 
 
 def save(widget_or_image, name):

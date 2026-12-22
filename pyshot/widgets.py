@@ -88,12 +88,11 @@ class RoundIconButton(QToolButton):
 class HUD(QWidget):
     """A glassy toast: 'Copied', 'Link copied', 'Creating GIF…' with optional progress & cancel."""
 
-    cancelled = Signal()
-
     def __init__(self):
         super().__init__(None)
         make_overlay_window(self)
         self.setFixedSize(230, 132)
+        self.on_cancel = None            # called when the user clicks the ✕ next to the bar
         self._text = ""
         self._icon = "check"
         self._progress: float | None = None
@@ -170,8 +169,9 @@ class HUD(QWidget):
 
     def mousePressEvent(self, e):
         if self._progress is not None and self._cancel_rect.contains(QPointF(e.position())):
-            self.cancelled.emit()
             self.hide()
+            if self.on_cancel is not None:
+                self.on_cancel()
 
 
 class Countdown(QWidget):

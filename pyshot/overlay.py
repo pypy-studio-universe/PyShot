@@ -48,6 +48,8 @@ class Card(QWidget):
         self._progress: float | None = None
         self._press: QPoint | None = None
         self._closing = False
+        self._error = False
+        self.on_cancel = None        # set while an upload can be cancelled
         self.thumb = QPixmap()
         self._anim = None
 
@@ -60,7 +62,7 @@ class Card(QWidget):
         self.cloud_btn = RoundIconButton("cloud", "Upload & copy link", self)
         self.copy_btn.clicked.connect(lambda: manager.app.copy_capture(self.capture, self))
         self.save_btn.clicked.connect(lambda: manager.app.save_capture(self.capture, self))
-        self.close_btn.clicked.connect(self.dismiss)
+        self.close_btn.clicked.connect(lambda: self.on_cancel() if self.on_cancel else self.dismiss())
         self.pin_btn.clicked.connect(lambda: manager.app.pin_capture(self.capture))
         self.edit_btn.clicked.connect(lambda: manager.app.edit_capture(self.capture, self))
         self.cloud_btn.clicked.connect(lambda: manager.app.upload_capture(self.capture, self))
@@ -121,11 +123,12 @@ class Card(QWidget):
             if b is self.pin_btn and self.capture.is_video:
                 b.hide()
                 continue
-            b.setVisible(on)
+            b.setVisible(on or (b is self.close_btn and self._hover and self.on_cancel is not None))
 
-    def set_status(self, status: str | None, progress: float | None = None):
-        """status: None | 'uploading' | text shown with a check mark."""
-        self._status, self._progress = status, progress
+    def set_status(self, status: str | None, progress: float | None = None, error: bool = False):
+        """status: None | 'uploading' | text. With `progress` it shows a bar, else a check mark (or a warning)."""
+        self._status, self._progress, self._error = status, progress, error
+        self.close_btn.setToolTip("Cancel" if self.on_cancel else "Close")
         self._set_buttons_visible(self._hover and status is None)
         self.update()
 
@@ -181,9 +184,13 @@ class Card(QWidget):
         f.setPointSize(14)
         f.setWeight(QFont.DemiBold)
         p.setFont(f)
+        while f.pointSize() > 8 and p.fontMetrics().horizontalAdvance(self._status) > self.width() - 16:
+            f.setPointSize(f.pointSize() - 1)
+            p.setFont(f)
         p.setPen(QColor("white"))
-        if self._status == "uploading":
-            p.drawText(QRectF(0, self.height() / 2 - 26, self.width(), 24), Qt.AlignCenter, "Uploading…")
+        if self._status == "uploading" or self._progress is not None:
+            p.drawText(QRectF(0, self.height() / 2 - 26, self.width(), 24), Qt.AlignCenter,
+                       "Uploading…" if self._status == "uploading" else self._status)
             bar = QRectF(24, self.height() / 2 + 8, self.width() - 48, 6)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 60))
@@ -192,13 +199,16 @@ class Card(QWidget):
             frac = self._progress if self._progress is not None else 0.3
             p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(6.0, bar.width() * frac), 6), 3, 3)
         else:
-            p.drawPixmap(int(self.width() / 2 - 14), int(self.height() / 2 - 30), icons.pixmap("check", "#FFFFFF", 28))
+            p.drawPixmap(int(self.width() / 2 - 14), int(self.height() / 2 - 30), icons.pixmap("alert" if self._error else "check",
+                                                                                             "#FFFFFF", 28))
             p.drawText(QRectF(0, self.height() / 2 + 2, self.width(), 26), Qt.AlignCenter, self._status)
 
     # ------------------------------------------------------------ interaction
     def enterEvent(self, _):
         self._hover = True
         self._auto.stop()
+        if self._error:                      # seen: bring the buttons back, so the cloud can be clicked again
+            self.set_status(None)
         self._set_buttons_visible(self._status is None)
         self.update()
 
@@ -255,7 +265,10 @@ class Card(QWidget):
         m.addAction("Trim…" if self.capture.is_video else "Annotate…", lambda: app.edit_capture(self.capture, self))
         if not self.capture.is_video:
             m.addAction("Pin to the Screen", lambda: app.pin_capture(self.capture))
-        m.addAction("Upload & Copy Link", lambda: app.upload_capture(self.capture, self))
+        if self.on_cancel:
+            m.addAction("Cancel Upload", self.on_cancel)
+        else:
+            m.addAction("Upload & Copy Link", lambda: app.upload_capture(self.capture, self))
         m.addSeparator()
         m.addAction("Close", self.dismiss)
         m.addAction("Close All", self.manager.close_all)

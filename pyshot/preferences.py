@@ -13,9 +13,10 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSlider, QSpinBox,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, icons
+from . import __version__, cloud, icons
 from .capture import GRADIENTS, backdrop
-from .config import ACTIONS, CAPTURES_DIR, DEFAULTS, make_filename, settings
+from .config import ACTIONS, CAPTURES_DIR, DEFAULTS, make_filename, save_folder, settings
+from .drive_ui import DriveAccountRow
 from .hotkeys import KEY_LABELS, describe, qt_to_carbon_mods
 from .recorder import audio_devices, have_ffmpeg
 
@@ -208,23 +209,32 @@ class Preferences(QWidget):
         le.textChanged.connect(lambda t: self.s.set(key, t))
         return le
 
-    # ------------------------------------------------------------ pages
-    def _general(self, f: QFormLayout):
-        path = QLabel(self.s.get("general/save_dir"))
-        path.setMinimumWidth(220)
+    def folder(self, kind):
+        """The folder for 'images' or 'videos', with a button to change it."""
+        path = QLabel()
+        path.setMinimumWidth(240)
         choose = QPushButton("Choose…")
 
+        def show():
+            path.setText(str(save_folder(kind)).replace(str(Path.home()), "~", 1))
+
         def pick():
-            d = QFileDialog.getExistingDirectory(self, "Save captures to", self.s.get("general/save_dir"))
+            d = QFileDialog.getExistingDirectory(self, f"Save {kind} to", str(save_folder(kind)))
             if d:
-                self.s.set("general/save_dir", d)
-                path.setText(d)
+                self.s.set(f"general/{kind}_dir", d)
+                show()
         choose.clicked.connect(pick)
-        f.addRow("Save to:", _row(path, choose))
+        show()
+        return _row(path, choose)
+
+    # ------------------------------------------------------------ pages
+    def _general(self, f: QFormLayout):
+        f.addRow("Save images to:", self.folder("images"))
+        f.addRow("Save videos to:", self.folder("videos"))
         f.addRow("Format:", self.combo("general/format", [("PNG", "png"), ("JPEG", "jpg")]))
         f.addRow("After capture:", self.check("general/after_overlay", "Show Quick Access overlay"))
         f.addRow("", self.check("general/after_copy", "Copy to clipboard"))
-        f.addRow("", self.check("general/after_save", "Save to the folder above"))
+        f.addRow("", self.check("general/after_save", "Save to the folders above"))
         f.addRow("", self.check("general/after_annotate", "Open the annotate tool"))
         f.addRow("", self.check("general/after_upload", "Upload and copy link"))
         f.addRow("Sounds:", self.check("general/sound", "Play a shutter sound"))
@@ -376,17 +386,53 @@ class Preferences(QWidget):
                        "C crop · ⇧ constrain · ⌫ delete · ⌘Z undo · ⌘Y / ⇧⌘Z redo · ⌘↩ done"))
 
     def _cloud(self, f: QFormLayout):
-        f.addRow(_note("PyShot has no built-in host. Point it at your own uploader: it sends the file as "
-                       "multipart/form-data and reads the link from the reply (plain text, or a JSON key)."))
-        f.addRow("Upload URL:", self.line("cloud/url", "https://files.example.com/upload"))
-        f.addRow("File field:", self.line("cloud/field", "file"))
+        where = QComboBox()
+        where.addItem("Google Drive", "gdrive")
+        where.addItem("My own server", "server")
+        where.setCurrentIndex(where.findData(cloud.provider()))
+        f.addRow("Upload to:", where)
+
+        drive = [("Account:", DriveAccountRow(self.app)),
+                 ("Who can open links:", self.combo("gdrive/link_access", [("Anyone with the link", "anyone"),
+                                                                          ("Only me", "private")])),
+                 ("", _note("Uploads go to “py-shot/screenshot” in your Google Drive, in “images” or “videos”. PyShot "
+                            "can only reach files it uploaded. Your sign-in is kept in the macOS Keychain."))]
         headers = QPlainTextEdit(self.s.get("cloud/headers"))
         headers.setPlaceholderText("Authorization: Bearer …")
         headers.setFixedHeight(64)
         headers.setMinimumWidth(320)
         headers.textChanged.connect(lambda: self.s.set("cloud/headers", headers.toPlainText()))
-        f.addRow("Extra headers:", headers)
-        f.addRow("Link JSON key:", self.line("cloud/json_key", "url   (dotted path, e.g. data.link)"))
+        server = [("Upload URL:", self.line("cloud/url", "https://files.example.com/upload")),
+                  ("File field:", self.line("cloud/field", "file")),
+                  ("Extra headers:", headers),
+                  ("Link JSON key:", self.line("cloud/json_key", "url   (dotted path, e.g. data.link)")),
+                  ("", _note("PyShot sends the file as multipart/form-data and reads the link from the reply "
+                             "(plain text, or a JSON key)."))]
+        for label, widget in drive + server:
+            f.addRow(label, widget)
+
+        levels = [("Off, upload the original", "off"), ("Same quality, smaller file", "same"),
+                  ("Smallest file", "small")]
+        f.addRow("Optimize images:", self.combo("optimize/images", levels))
+        videos = self.combo("optimize/videos", levels)
+        videos.setEnabled(have_ffmpeg())
+        f.addRow("Optimize videos:", videos)
+        f.addRow("", _note("Only the uploaded copy changes. Images are sent as WebP. “Smallest file” also scales them "
+                           "down to 1920 pixels wide." + ("" if have_ffmpeg() else " Videos need ffmpeg: brew install "
+                                                                                   "ffmpeg.")))
+
+        def show(_=None):
+            on_drive = where.currentData() == "gdrive"
+            for _label, w in drive:
+                f.setRowVisible(w, on_drive)
+            for _label, w in server:
+                f.setRowVisible(w, not on_drive)
+
+        def chosen(_i):
+            self.s.set("cloud/provider", where.currentData())
+            show()
+        where.currentIndexChanged.connect(chosen)
+        show()
 
     def _advanced(self, f: QFormLayout):
         name = self.line("advanced/filename", DEFAULTS["advanced/filename"])

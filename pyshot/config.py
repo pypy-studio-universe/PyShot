@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from PySide6.QtCore import QObject, QSettings, Signal
 APP_SUPPORT = Path.home() / "Library" / "Application Support" / "PyShot"
 CAPTURES_DIR = APP_SUPPORT / "Captures"
 HISTORY_FILE = APP_SUPPORT / "history.json"
+
+# Where captures go by default: the same folders under the home folder and in Google Drive
+FOLDERS = {"images": "py-shot/screenshot/images", "videos": "py-shot/screenshot/videos"}
 
 # Carbon modifier masks (what hotkeys.py registers)
 CMD, SHIFT, OPT, CTRL = 0x0100, 0x0200, 0x0800, 0x1000
@@ -38,7 +42,9 @@ ACTIONS = [
 
 DEFAULTS: dict[str, object] = {
     # General
-    "general/save_dir": str(Path.home() / "Desktop"),
+    "general/save_dir": "",          # from before images and videos had their own folder; still respected
+    "general/images_dir": "",        # '' = the default in FOLDERS
+    "general/videos_dir": "",
     "general/format": "png",
     "general/after_overlay": True,
     "general/after_copy": False,
@@ -76,6 +82,12 @@ DEFAULTS: dict[str, object] = {
     "annotate/width": 4,
     "annotate/font_size": 28,
     # Cloud
+    "cloud/provider": "",            # gdrive | server ('' = not chosen yet, see cloud.provider)
+    "gdrive/client_id": "",
+    "gdrive/email": "",              # the connected account; the sign-in itself is in the Keychain
+    "gdrive/link_access": "anyone",  # anyone (with the link) | private
+    "optimize/images": "off",        # off | same | small, for the uploaded copy only
+    "optimize/videos": "off",
     "cloud/url": "",
     "cloud/field": "file",
     "cloud/headers": "",
@@ -181,7 +193,42 @@ def new_capture_path(ext: str, prefix: str | None = None) -> Path:
     return unique_path(CAPTURES_DIR, make_filename(ext, prefix))
 
 
-def save_dir() -> Path:
-    d = Path(os.path.expanduser(settings().get("general/save_dir")))
+def human_size(n: float) -> str:
+    if n < 1000 * 1000:
+        return f"{max(1, round(n / 1000))} KB"
+    return f"{n / 1e6:.1f} MB" if n < 1e9 else f"{n / 1e9:.1f} GB"
+
+
+def disk_free(folder: Path) -> int:
+    """Bytes left on the disk that holds `folder`."""
+    folder = Path(folder)
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return shutil.disk_usage(folder).free
+
+
+def disk_full_text(folder: Path, need: int = 20 * 1000 * 1000) -> str:
+    """What to tell the user if this Mac has less than `need` bytes left, else ''."""
+    free = disk_free(folder)
+    if free >= need:
+        return ""
+    return (f"Your Mac has only {human_size(free)} of storage left. Empty the Trash or delete files you don't need, "
+            "then try again.")
+
+
+def folder_kind(path: Path) -> str:
+    """'images' or 'videos' (recordings, and the GIFs made from them)."""
+    return "videos" if Path(path).suffix.lower() in (".mp4", ".mov", ".m4v", ".gif") else "images"
+
+
+def save_folder(kind: str) -> Path:
+    """Where 'images' or 'videos' are saved, without creating it."""
+    s = settings()
+    chosen = s.get(f"general/{kind}_dir") or s.get("general/save_dir")
+    return Path(os.path.expanduser(chosen)) if chosen else Path.home() / FOLDERS[kind]
+
+
+def save_dir(kind: str = "images") -> Path:
+    d = save_folder(kind)
     d.mkdir(parents=True, exist_ok=True)
     return d

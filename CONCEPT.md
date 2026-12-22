@@ -25,7 +25,7 @@ icon).
 | 0:06, 0:18–0:30 | Annotate editor: crop, rectangle, filled rectangle, ellipse, line, arrow, text, pixelate, spotlight, counter, pen, highlighter, colour picker, **Done**, bottom bar with pin / "Drag me" / copy / upload | `editor.py` — QGraphicsScene editor with all of those tools, undo/redo, movable objects, colour + stroke width |
 | 0:39 | Drag the card into a chat app (Telegram drop zones) | Cards and the editor's "Drag me" handle start a real file drag; optional *delete after dragging* |
 | 0:45 | Screenshot pinned on top of everything | `pin.py` — always-on-top pinned image: move, zoom, opacity, click-through lock |
-| 0:48–0:54, 2:24 | "Uploading…" → "Link copied" → link pasted in chat | `cloud.py` — uploads to *your* endpoint (configurable URL/field/headers), copies the returned link |
+| 0:48–0:54, 2:24 | "Uploading…" → "Link copied" → link pasted in chat | `cloud.py` — uploads to your Google Drive (`gdrive.py`) or your own endpoint, copies the link |
 | 0:12, 1:06, 2:27 | Record panel: mic, settings, `W × H`, fullscreen toggle, **Record GIF / Record Video** | `record_ui.py` + `recorder.py` — region picker, panel, countdown, ffmpeg recording, stop from menu bar or shortcut |
 | 1:12 | "Creating a GIF…" progress | GIF export via ffmpeg palette pipeline with a progress HUD |
 | 1:15–1:24 | Menu bar shows a stop button and timer while recording | Tray icon turns into a red stop indicator with elapsed time |
@@ -37,8 +37,8 @@ icon).
 | 2:21 | Advanced: file name, ask for name, self-timer interval, cursor, crosshair, Retina → 1x, 1px border, desktop icons | All implemented as settings |
 
 Not copied on purpose: the product name, logo, artwork and visual styling.
-Cloud upload has no built-in host — you point PyShot at your own server so
-nothing leaves your machine unless you configure it.
+Cloud upload goes to your own Google Drive or your own server, so nothing leaves
+your machine unless you configure it.
 
 ## Default shortcuts
 
@@ -73,7 +73,12 @@ pyshot/
   recorder.py     ffmpeg screen recording, GIF export, trim
   record_ui.py    record panel, region frame, countdown, trimmer
   desktop.py      hide desktop icons
-  cloud.py        uploader
+  cloud.py        picks where to upload; uploader for your own server
+  gdrive.py       Google sign-in + Drive client: upload, share, list, edit, delete
+  net.py          background tasks, network errors in plain words, cancellable uploads
+  optimize.py     smaller copies of images and videos for uploading
+  drive_ui.py     Google Drive window and the account rows in Preferences
+  keychain.py     Google sign-in stored in the macOS Keychain
   history.py      recent captures
   preferences.py  preferences window
   hotkeys.py      Carbon global hotkeys (ctypes)

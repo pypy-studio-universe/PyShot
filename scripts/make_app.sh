@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$ROOT/dist}"
 APP="$DEST/PyShot.app"
 PY="$ROOT/.venv/bin/python"
+VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$ROOT/pyshot/__init__.py")"
 
 if [ ! -x "$PY" ]; then
   echo "No virtualenv yet — run ./run.sh once (or: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)"
@@ -31,8 +32,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>PyShot</string>
   <key>CFBundleIconFile</key><string>PyShot</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

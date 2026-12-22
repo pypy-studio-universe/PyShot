@@ -10,7 +10,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath
 
 from . import macos
-from .config import new_capture_path, settings
+from .config import disk_full_text, new_capture_path, settings
 
 SCREENCAPTURE = "/usr/sbin/screencapture"
 
@@ -184,5 +184,6 @@ def finish(img: QImage, dpr: float, kind: str = "area", screen=None) -> Path:
     ext = "jpg" if fmt == "jpg" else "png"
     path = new_capture_path(ext)
     if not img.save(str(path), "JPG" if ext == "jpg" else "PNG", 92 if ext == "jpg" else -1):
-        raise CaptureError(f"Could not write {path}")
+        path.unlink(missing_ok=True)          # a half-written file
+        raise CaptureError(disk_full_text(path.parent) or f"Could not write {path}")
     return path

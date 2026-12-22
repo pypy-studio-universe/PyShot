@@ -10,11 +10,14 @@ from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPus
 
 from . import icons, macos
 from .capture import screen_index
-from .config import new_capture_path, settings
+from .config import CAPTURES_DIR, disk_full_text, new_capture_path, settings
 from .recorder import FFJob, Recorder, audio_devices, filmstrip, gif_args, media_duration
 from .scrolling import RegionFrame
 from .selector import SelectionSession
 from .widgets import DARK_QSS, Countdown, paint_glass
+
+ROOM_TO_RECORD = 500 * 1000 * 1000        # about five minutes
+ROOM_TO_FINISH = 200 * 1000 * 1000
 
 
 class RecordPanel(QWidget):
@@ -185,6 +188,10 @@ class RecordController:
     def begin(self):
         if self.busy:
             return
+        full = disk_full_text(CAPTURES_DIR, ROOM_TO_RECORD)
+        if full:
+            self.app.error("Not enough storage to record", full)
+            return
         SelectionSession("record", self._region_chosen, freeze=False).start()
 
     def _region_chosen(self, rect: QRect, screen, _img, dpr):
@@ -253,6 +260,10 @@ class RecordController:
 
     def _tick(self):
         self.app.set_recording(True, int(self.recorder.elapsed()))
+        if disk_full_text(CAPTURES_DIR, ROOM_TO_FINISH):       # stop while the file can still be completed
+            self.stop()
+            self.app.error("Recording stopped", "Your Mac is almost out of storage, so PyShot stopped and kept what "
+                                                "it had recorded.")
 
     def stop(self):
         if self.recording:
@@ -308,11 +319,7 @@ class RecordController:
 
         self.job.finished.connect(done)
         self.job.failed.connect(failed)
-        try:
-            hud.cancelled.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        hud.cancelled.connect(lambda: self.job and self.job.cancel())
+        hud.on_cancel = lambda: self.job and self.job.cancel()
         self.job.start()
 
     def _on_failed(self, msg: str):

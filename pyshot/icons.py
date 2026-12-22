@@ -114,6 +114,10 @@ def paint_icon(p: QPainter, name: str, color: str) -> None:  # noqa: C901 - a bi
     elif name == "copy":
         p.drawRoundedRect(QRectF(8, 8, 12, 13), 2, 2)
         p.drawPolyline(QPolygonF([QPointF(5, 16), QPointF(4, 16), QPointF(4, 4), QPointF(15, 4), QPointF(15, 5)]))
+    elif name == "alert":
+        p.drawPolygon(QPolygonF([QPointF(12, 4), QPointF(21, 19.5), QPointF(3, 19.5)]))
+        p.drawLine(QPointF(12, 10), QPointF(12, 14))
+        p.drawPoint(QPointF(12, 16.8))
     elif name == "cloud":
         path = QPainterPath(QPointF(7, 18))
         path.cubicTo(2, 18, 2, 11, 7, 11)

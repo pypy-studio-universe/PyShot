@@ -12,9 +12,10 @@ from PySide6.QtGui import QDesktopServices, QIcon, QImage, QKeySequence, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
-from . import APP_NAME, cloud, icons, macos
+from . import APP_NAME, cloud, gdrive, icons, macos, net, optimize
 from .capture import (CaptureError, finish, grab_rect, grab_screen, SCREENCAPTURE, _tmp_png)
-from .config import ACTIONS, CAPTURES_DIR, ensure_dirs, make_filename, new_capture_path, save_dir, settings, unique_path
+from .config import (ACTIONS, CAPTURES_DIR, disk_full_text, ensure_dirs, folder_kind, make_filename, new_capture_path,
+                     save_dir, settings, unique_path)
 from .desktop import DesktopCover
 from .editor import Editor
 from .history import History
@@ -29,7 +30,10 @@ from .widgets import HUD, Countdown, active_screen
 
 SERVER_NAME = f"pyshot-{os.getuid()}"
 SOUND = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif"
+STORAGE_URL = "https://drive.google.com/drive/quota"
 PRIVACY_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+STAGES = {"optimizing": "Optimizing…", "slow": "Slow connection…", "stalled": "Waiting for network…",
+          "finishing": "Almost done…"}
 COMMANDS = {
     "area": "capture_area", "fullscreen": "capture_fullscreen", "window": "capture_window",
     "scrolling": "capture_scrolling", "timer": "self_timer", "record": "record_screen", "pin": "pin_last",
@@ -65,6 +69,9 @@ class PyShotApp(QObject):
         self.status_item: macos.RecordingStatusItem | None = None
         self.keep: list = []          # strong refs for editors, dialogs, threads, jobs
         self.prefs = None
+        self.drive_win = None
+        self.after_sign_in: list = []  # uploads that wait for the Google sign-in
+        self.asking = False            # one upload problem at a time; other cards just show a warning
         self.busy = False             # a selection/capture UI is on screen
         self.last_capture: Capture | None = None
         self.actions = {
@@ -83,6 +90,10 @@ class PyShotApp(QObject):
         self.tray.show()
         self.register_hotkeys()
         self.s.changed.connect(self._setting_changed)
+        account = gdrive.account()
+        account.connected_now.connect(self._signed_in)
+        account.not_connected.connect(self._not_signed_in)
+        account.failed.connect(lambda msg: self.error("Google Drive", msg))
         if not macos.has_screen_permission():
             macos.request_screen_permission()
 
@@ -149,7 +160,9 @@ class PyShotApp(QObject):
                 m.addAction(icon, name, lambda it=item: self.reopen(it))
             m.addAction("Clear Recent", self.history.clear)
         m.addSeparator()
-        m.addAction("Open Captures Folder", lambda: subprocess.run(["open", str(save_dir())]))
+        if gdrive.account().connected:
+            m.addAction("Google Drive Uploads…", self.open_drive)
+        m.addAction("Open Captures Folder", self.open_captures_folder)
         a = m.addAction("Preferences…", self.open_preferences)
         a.setShortcut(QKeySequence("Ctrl+,"))
         m.addAction(f"Quit {APP_NAME}", self.quit)
@@ -309,13 +322,15 @@ class PyShotApp(QObject):
     def add_media(self, path: Path, kind: str):
         self._deliver(Capture(Path(path), kind, duration=media_duration(path), dpr=1.0), sound=False)
 
-    def _deliver(self, cap: Capture, sound: bool = True):
+    def _deliver(self, cap: Capture, sound: bool = True, automatic: bool = True):
         if sound and self.s.get("general/sound"):
             snd = SOUND if os.path.exists(SOUND) else "/System/Library/Sounds/Tink.aiff"
             QProcess.startDetached("/usr/bin/afplay", [snd])
         self.last_capture = cap
         self.history.add(cap.path, cap.kind)
-        card = self.quick.add(cap) if self.s.get("general/after_overlay") else None
+        card = self.quick.add(cap) if self.s.get("general/after_overlay") or not automatic else None
+        if not automatic:                    # not a new capture: skip the "After capture" actions
+            return
         if self.s.get("general/after_copy"):
             self.copy_capture(cap, None)
         if self.s.get("general/after_save"):
@@ -351,7 +366,7 @@ class PyShotApp(QObject):
         if cap.saved_path and cap.saved_path.exists() and not ask:
             self._card_feedback(card, "Saved")
             return
-        default = unique_path(save_dir(), cap.path.name)
+        default = unique_path(save_dir(folder_kind(cap.path)), cap.path.name)
         if ask or self.s.get("advanced/ask_name"):
             macos.activate_app()
             name, _ = QFileDialog.getSaveFileName(None, "Save Capture", str(default))
@@ -363,7 +378,9 @@ class PyShotApp(QObject):
         try:
             shutil.copy2(cap.path, dest)
         except OSError as exc:
-            self.error("Could not save", str(exc))
+            if dest != cap.path:
+                dest.unlink(missing_ok=True)     # a half-copied file
+            self.error("Could not save", disk_full_text(dest.parent, cap.path.stat().st_size) or str(exc))
             return
         cap.saved_path = dest
         self.history.replace(cap.path, dest)
@@ -452,51 +469,233 @@ class PyShotApp(QObject):
         if self.last_capture and not self.last_capture.is_video:
             self.pin_capture(self.last_capture)
 
-    def upload_capture(self, cap: Capture, card: Card | None):
-        if not self._cloud_ready():
+    # ------------------------------------------------------------ share with a link
+    def upload_capture(self, cap: Capture, card: Card | None, smallest: bool = False):
+        def again(smallest=smallest):
+            self.upload_capture(cap, card, smallest)
+        if not self._cloud_ready(again):
             return
-        up = cloud.Uploader(cap.current_path)
-        self.keep.append(up)
-        if card is not None:
-            card.set_status("uploading", 0.1)
-            up.progress.connect(lambda v: card in self.quick.cards and card.set_status("uploading", v))
-        else:
-            self.hud.progress("Uploading…", None)
+        path = cap.current_path
+        if not path.exists():
+            self.error("The capture was not uploaded", "Its file has been moved or deleted.")
+            return
+        up = cloud.upload_task(path, smallest)
+        self._track(up, card)
 
         def done(link):
-            self.keep.remove(up)
             QApplication.clipboard().setText(link)
-            if card is not None and card in self.quick.cards:
-                self._card_feedback(card, "Link copied", close=self.s.get("quick/delete_after_upload"))
-            else:
-                self.hud.message("Link copied")
-
-        def failed(msg):
-            self.keep.remove(up)
-            if card is not None and card in self.quick.cards:
-                card.set_status(None)
-            self.hud.hide()
-            self.error("Upload failed", msg)
+            text = f"Link copied · {up.saved}% smaller" if up.saved else "Link copied"
+            self._card_feedback(card, text, close=self.s.get("quick/delete_after_upload"))
+            if self.drive_win is not None:
+                self.drive_win.reload()
+            if up.warning:
+                self.error("The link is private", up.warning)
         up.done.connect(done)
-        up.failed.connect(failed)
+        up.failed.connect(lambda msg: self._upload_failed(up, msg, card, again,
+                                                          can_shrink=not smallest and optimize.possible(path)))
         up.start()
 
     def upload_path(self, path: Path):
         self.upload_capture(Capture(Path(path)), None)
 
-    def _cloud_ready(self) -> bool:
+    def _track(self, task: net.Task, card: Card | None, label: str = "Uploading…"):
+        """Show an upload on its card (or the HUD) until it ends, with a way to cancel it."""
+        fraction = [0.0]
+        timer = QTimer(self, interval=500)
+
+        def show(value=None):
+            if value is not None:
+                fraction[0] = value
+            if task.cancelled.is_set():
+                return
+            text = STAGES.get(task.stage, label)
+            if card is not None and card in self.quick.cards:
+                card.set_status(text, fraction[0])
+            else:
+                self.hud.progress(text, fraction[0] or None)
+
+        def cancel():
+            task.cancel()
+            end()
+            if card is not None and card in self.quick.cards:
+                card.set_status(None)
+            else:
+                self.hud.message("Upload cancelled", icon="close")
+
+        def end(*_):
+            timer.stop()
+            if timer in self.keep:
+                self.keep.remove(timer)
+                timer.deleteLater()
+            if card is not None:
+                card.on_cancel = None
+            if self.hud.on_cancel is cancel:
+                self.hud.on_cancel = None
+        self.keep.append(timer)
+        timer.timeout.connect(show)
+        task.progress.connect(show)
+        task.done.connect(end)
+        task.failed.connect(end)
+        if card is not None and card in self.quick.cards:
+            card.on_cancel = cancel
+        else:
+            self.hud.on_cancel = cancel
+        show(0.0)
+        timer.start()
+
+    def _upload_failed(self, task: net.Task, msg: str, card: Card | None, again, can_shrink: bool):
+        """Say what went wrong and offer what can be done about it. The capture itself is never touched."""
+        if task.kind == "cancelled":
+            return
+        self.hud.hide()
+        live = card if card is not None and card in self.quick.cards else None
+        if live is not None:
+            live.set_status("Not uploaded", error=True)
+        if task.kind == "signin":
+            self._cloud_ready(again)
+            return
+        if live is not None and self.asking:     # e.g. five cards and no Wi-Fi: one question is enough
+            return
+        drive = cloud.provider() == "gdrive"
+        title = {"offline": "You're offline", "weak": "The connection is too weak",
+                 "full": "Your Google Drive is full" if drive else "Your server is full",
+                 "too_big": "This capture is too big"}.get(task.kind, "The capture was not uploaded")
+        buttons = ["Try Again"]
+        if can_shrink and task.kind in ("weak", "full", "too_big"):
+            buttons.insert(0, "Optimize and Try Again")
+        if task.kind == "full" and drive:
+            buttons.append("Manage Storage")
+        choice = self.ask(title, f"{msg}\n\nThe capture is still on your Mac.", buttons)
+        if choice == "Try Again":
+            again()
+        elif choice == "Optimize and Try Again":
+            again(smallest=True)
+        elif choice == "Manage Storage":
+            QDesktopServices.openUrl(QUrl(STORAGE_URL))
+
+    def ask(self, title: str, text: str, buttons: list[str]) -> str:
+        """A question with a Cancel button. Returns the label that was clicked, or ''."""
+        macos.activate_app()
+        box = QMessageBox(QMessageBox.Warning, APP_NAME, title)
+        box.setInformativeText(text)
+        made = {box.addButton(label, QMessageBox.AcceptRole): label for label in buttons}
+        box.setDefaultButton(next(iter(made)))
+        box.addButton(QMessageBox.Cancel)
+        self.asking = True
+        try:
+            box.exec()
+        finally:
+            self.asking = False
+        return made.get(box.clickedButton(), "")
+
+    def _cloud_ready(self, then=None) -> bool:
+        """Can PyShot upload right now? If not, ask the user to sign in; `then` runs once they have."""
         if cloud.configured():
             return True
-        macos.activate_app()
-        box = QMessageBox(QMessageBox.Information, APP_NAME, "Uploads need a server.",
-                          QMessageBox.Cancel)
-        box.setInformativeText("PyShot sends captures only to an upload URL you choose. "
-                               "Set one in Preferences → Cloud.")
-        open_btn = box.addButton("Open Preferences", QMessageBox.AcceptRole)
-        box.exec()
-        if box.clickedButton() is open_btn:
-            self.open_preferences(page="Cloud")
+        if cloud.provider() != "gdrive":
+            if self.ask("Uploads need a server.", "PyShot sends captures only to an upload URL you choose. Set one in "
+                        "Preferences → Cloud.", ["Open Preferences"]):
+                self.open_preferences(page="Cloud")
+            return False
+        account = gdrive.account()
+        if account.connecting:
+            if then is not None:
+                self.after_sign_in.append(then)
+            return False
+        if self.asking:
+            return False
+        if not account.can_sign_in:
+            if self.ask("Set up Google Drive to share with a link", "PyShot needs a Google client file once, before you "
+                        "can sign in. Preferences → Cloud shows you how to get it.", ["Open Preferences"]):
+                self.open_preferences(page="Cloud")
+        elif self.ask("Sign in with Google to share with a link", "PyShot uploads the capture to your own Google Drive "
+                      "and copies its link. It can only reach files it uploaded.", ["Sign In with Google"]):
+            if then is not None:
+                self.after_sign_in.append(then)
+            self.sign_in()
         return False
+
+    def sign_in(self):
+        account = gdrive.account()
+        self.hud.progress("Waiting for Google…", None)
+        self.hud.on_cancel = account.cancel_connect
+        account.connect_account(lambda url: QDesktopServices.openUrl(QUrl(url)))
+
+    def _signed_in(self):
+        self.hud.on_cancel = None
+        self.hud.message("Signed in")
+        waiting, self.after_sign_in = self.after_sign_in, []
+        for go_on in waiting:
+            go_on()
+
+    def _not_signed_in(self):
+        self.hud.on_cancel = None
+        self.hud.hide()
+        self.after_sign_in.clear()
+
+    # ------------------------------------------------------------ Google Drive
+    def open_drive(self):
+        from .drive_ui import DriveLibrary
+        if self.drive_win is None:
+            self.drive_win = DriveLibrary(self)
+            self.drive_win.edit_requested.connect(self.edit_drive_file)
+            self.drive_win.destroyed.connect(lambda: setattr(self, "drive_win", None))
+        self.drive_win.open()
+
+    def edit_drive_file(self, f: gdrive.DriveFile, data: bytes):
+        """Mark up a capture that is already shared. Done replaces it in Drive, so its link stays the same."""
+        img = QImage.fromData(data)
+        if img.isNull():
+            self.error("Could not open the image", f"PyShot cannot read “{f.name}”.")
+            return
+        ed = Editor(img, 2.0 if img.width() > 2400 else 1.0, title=f.name, app=self)
+        self.keep.append(ed)
+        ed.done.connect(lambda out: self._replace_drive_file(f, out))
+        ed.destroyed.connect(lambda: ed in self.keep and self.keep.remove(ed))
+        ed.open()
+
+    def _replace_drive_file(self, f: gdrive.DriveFile, img: QImage):
+        ext, fmt = {"image/jpeg": ("jpg", "JPEG"), "image/webp": ("webp", "WEBP")}.get(f.mime, ("png", "PNG"))
+        path = new_capture_path(ext, prefix="Edited")
+        if not img.save(str(path), fmt, {"JPEG": 92, "WEBP": 100}.get(fmt, -1)):     # WebP 100 is lossless
+            path.unlink(missing_ok=True)
+            self.error("Could not save the edit", disk_full_text(path.parent) or f"PyShot could not write {path.name}.")
+            return
+        self._send_edit(f, img, path, None)
+
+    def _send_edit(self, f: gdrive.DriveFile, img: QImage, path: Path, kept: Capture | None):
+        task = gdrive.account().task(lambda drive, t: drive.replace(f.id, path, t))
+        self._track(task, None, "Updating…")
+
+        def done(new: gdrive.DriveFile):
+            card = self.quick.card_for(kept) if kept is not None else None
+            if card is not None:
+                card.dismiss()
+            self.history.remove(path)
+            path.unlink(missing_ok=True)
+            self.hud.message("Updated, same link")
+            if self.drive_win is not None:
+                self.drive_win.file_replaced(new, img)
+
+        def failed(msg):
+            self.hud.hide()
+            cap = kept
+            if cap is None:                  # keep the edit on a card: it exists nowhere else
+                cap = Capture(path, "image", dpr=1.0)
+                self._deliver(cap, sound=False, automatic=False)
+
+            def again():
+                self._send_edit(f, img, path, cap)
+            if task.kind == "cancelled":
+                return
+            if task.kind == "signin":
+                self._cloud_ready(again)
+            elif self.ask("Google Drive was not updated", f"{msg}\n\nThe link still shows the old version. Your edit is "
+                          "on a card, so nothing is lost.", ["Try Again"]):
+                again()
+        task.done.connect(done)
+        task.failed.connect(failed)
+        task.start()
 
     # ------------------------------------------------------------ files
     def open_file(self):
@@ -538,6 +737,10 @@ class PyShotApp(QObject):
             img.save(name)
             self.hud.message("Saved")
 
+    def open_captures_folder(self):
+        images, videos = save_dir("images"), save_dir("videos")
+        subprocess.run(["open", str(images.parent if images.parent == videos.parent else images)])
+
     def reveal(self, path: Path):
         subprocess.run(["open", "-R", str(path)])
 
@@ -561,6 +764,8 @@ class PyShotApp(QObject):
         self.prefs.open()
 
     def error(self, title: str, message: str):
+        if "No space left on device" in message:
+            message = disk_full_text(CAPTURES_DIR, 10 ** 15)
         macos.activate_app()
         if message == "permission":
             box = QMessageBox(QMessageBox.Warning, APP_NAME, "PyShot needs Screen Recording permission.")

@@ -1,10 +1,11 @@
-"""Render PyShot's ~33 s intro video (1920×1080, 30 fps, with sound).
+"""Render PyShot's ~47 s intro video (1920×1080, 30 fps, with sound).
 
     python scripts/make_intro.py [out.mp4]          # full video (default: media/pyshot-intro.mp4)
     python scripts/make_intro.py --stills DIR t1 t2  # single frames as PNG, for review
 
 Everything is drawn in code: the logo comes from pyshot/logo.py, and the app windows in the video
-are real PyShot widgets (Quick Access card, Markup editor, record panel, HUD) rendered offscreen.
+are real PyShot widgets (Quick Access card, Markup editor, record panel, HUD, Google Drive window)
+rendered without showing them. The Drive window is filled with sample files; nothing goes online.
 """
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import wave
+from datetime import datetime, timedelta
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -40,7 +43,16 @@ from pyshot import config, logo, macos  # noqa: E402
 config.CAPTURES_DIR = Path(_TMP.name) / "captures"
 
 W, H, FPS = 1920, 1080, 30
-DUR = 33.0
+SHARE_AT, SHARE_LEN = 16.2, 14.0     # the sharing chapter is cut into the original 33 s story here
+DUR = 33.0 + SHARE_LEN
+WORKERS = 4                          # the frames are rendered by this many processes
+
+
+def at(t):
+    """A moment of the original story on the final timeline."""
+    return t if t <= SHARE_AT else t + SHARE_LEN
+
+
 INK = QColor("#111111")
 PAPER = QColor("#FBFBFA")
 GRAY = QColor("#6E6E73")
@@ -327,7 +339,7 @@ def sample_app(p: QPainter):
     p.drawText(QPointF(cx, y0 + 104), "Overview")
     p.setPen(QColor("#8E8E93"))
     p.setFont(font(15, "Medium"))
-    p.drawText(QPointF(cx, y0 + 128), "Week of December 15")
+    p.drawText(QPointF(cx, y0 + 128), "Week of December 14")
     # KPI cards
     cw = (WIN.right() - 32 - cx - 36) / 3
     kpis = (("Revenue", "$48.2k", "+24%"), ("Active users", "12,480", "+8.1%"), ("Conversion", "3.9%", "+0.6 pt"))
@@ -415,7 +427,7 @@ def menubar(p: QPainter, mark: QImage, rec_secs: float | None = None, icons_img=
     for m in ("File", "Edit", "View", "Window", "Help"):
         p.drawText(QPointF(x, 23), m)
         x += text_w(font(16, "Medium"), m) + 24
-    clock = "Mon Dec 22  9:41 AM"
+    clock = "Tue Dec 22  9:41 AM"
     cw = text_w(font(16, "Medium"), clock)
     p.drawText(QPointF(W - 22 - cw, 23), clock)
     x = W - 22 - cw - 18
@@ -630,6 +642,46 @@ class Assets:
         APP.processEvents()
         self.card_annotated = card2.grab().toImage()
 
+        # sharing: the same card on its way to Google Drive, and the Drive window
+        from pyshot.net import Job
+        from pyshot.optimize import prepared
+        with prepared(ann_path, "same", Job()) as ready:
+            self.saved = ready.saved                       # the real figure for this very screenshot
+        self.card_cloud_pos = QPointF(card2.cloud_btn.geometry().center())
+        card2.enterEvent(None)
+        APP.processEvents()
+        self.card_annotated_hover = card2.grab().toImage()
+        self.card_optimizing, self.card_uploading = [], []
+        for k in range(21):
+            for text, frames in (("Optimizing…", self.card_optimizing), ("Uploading…", self.card_uploading)):
+                card2.set_status(text, k / 20)
+                frames.append(card2.grab().toImage())
+        card2.set_status(f"Link copied · {self.saved}% smaller")
+        self.card_copied = card2.grab().toImage()
+        # the edit of a file that is already on Google Drive
+        ed = Editor(annotated, 2.0)
+        ed.resize(1100, 720)
+        ed.show()
+        APP.processEvents()
+        ed.canvas.fit()
+        APP.processEvents()
+        self.redo_before = ed.grab().toImage()
+        spot = to_img(QPointF(self.chart[0].x() + 70, self.chart[0].y() - 120))
+        stamp = M.TextItem(spot, {**ed.text_style, "color": QColor("#1FA34A"), "size": 48, "bold": True, "outline": True},
+                           2.0)
+        stamp.setPlainText("Approved")
+        stamp.setZValue(ed.next_z())
+        ed.scene.addItem(stamp)
+        ed.undo.push(M.AddCmd(ed, stamp))
+        stamp.setSelected(False)
+        APP.processEvents()
+        self.redo_after = ed.grab().toImage()
+        self.redo_pos = QPointF(ed.canvas.viewport().mapTo(ed, ed.canvas.mapFromScene(spot)))
+        approved = ed.render()
+        ed._done = True
+        ed.close()
+        self.drive_window(tmp, big, annotated, approved)
+
         # record panel + HUD
         panel = RecordPanel(int(REC.width()), int(REC.height()))
         panel.show()
@@ -644,24 +696,125 @@ class Assets:
             hud.progress("Creating GIF…", v)
             APP.processEvents()
             self.hud_steps.append(hud.grab().toImage())
-        hud.message("Saved to Desktop")
+        hud.message("Updated, same link")
         APP.processEvents()
-        self.hud_saved = hud.grab().toImage()
+        self.hud_updated = hud.grab().toImage()
         self.hud_logical = QRectF(0, 0, hud.width(), hud.height())
 
+        self.link_icon = sf_image("link", 64, QColor("#3557E0"))
         self.features = [(sf_image(n, 120), a, b) for n, a, b in (
             ("scroll", "Scrolling capture", "Long pages in one image"),
             ("macwindow", "Window capture", "With a clean backdrop"),
             ("pin", "Pin to screen", "Keep a shot on top"),
             ("timer", "Self-timer", "Catch menus and hovers"),
             ("eye.slash", "Hide desktop icons", "A clean screen in one click"),
-            ("icloud.and.arrow.up", "Upload & share", "Link copied instantly"))]
+            ("arrow.down.right.and.arrow.up.left", "Smaller uploads", "Lossless for screenshots"))]
+
+
+    def drive_window(self, tmp: Path, big: QImage, annotated: QImage, approved: QImage):
+        """Photograph the real Google Drive window. A second process does it, to get the native macOS look."""
+        lib = tmp / "library"
+        lib.mkdir()
+        annotated.save(str(lib / "0.png"))
+        approved.save(str(lib / "approved.png"))
+        crops = (WIN, QRectF(self.plot.left() - 24, self.plot.top() - 64, self.plot.width() + 48, 340),
+                 QRectF(self.plot.right() + 42, self.plot.top() - 64, 300, 340), REC,
+                 QRectF(WIN.left() + 242, WIN.top() + 60, 846, 230))
+        for i, r in enumerate(crops, 1):
+            big.copy(QRect(int(r.x() * 2), int(r.y() * 2), int(r.width() * 2), int(r.height() * 2))).save(
+                str(lib / f"{i}.png"))
+        env = {**os.environ, "QT_QPA_PLATFORM": "cocoa", "QT_SCALE_FACTOR": "1"}
+        subprocess.run([sys.executable, __file__, "--drive-window", str(lib)], env=env, check=True)
+        self.lib = {n: QImage(str(lib / f"window-{n}.png")) for n in ("open", "picked", "edited", "second", "off")}
+        self.menus = [QImage(str(lib / f"menu{k}.png")) for k in (0, 1)]
+        spots = [float(x) for x in (lib / "spots.txt").read_text().split()]
+        self.lib_logical = QRectF(0, 0, *spots[:2])
+        self.lib_tile, self.lib_edit, self.lib_tile2, self.menu_off = (QPointF(*spots[k:k + 2]) for k in (2, 4, 6, 8))
+        self.menu_logical = QRectF(0, 0, *spots[10:12])
+
+
+def photograph_drive_window(lib: Path):
+    from PySide6.QtCore import QTimer
+    from pyshot import gdrive
+    from pyshot.drive_ui import DriveLibrary
+
+    now = datetime.now().astimezone().replace(hour=9, minute=41)
+    names = (("Weekly report.webp", 0, 212), ("Analytics overview.png", 0, 684), ("Revenue trend.webp", 1, 96),
+             ("Signups.png", 1, 118), ("Onboarding demo.mp4", 3, 1310), ("Key numbers.webp", 4, 74))
+    files = [gdrive.DriveFile(str(i), n, "video/mp4" if n.endswith("mp4") else "image/webp", f"https://drive/{i}",
+                              kb * 1000, now - timedelta(days=d, minutes=7 * i), str(d), "", True)
+             for i, (n, d, kb) in enumerate(names)]
+
+    class SampleDrive:                       # stands in for Google: same calls, sample files
+        client_id = "sample"
+
+        def list(self, _page):
+            return files, ""
+
+        def thumbnail(self, f):
+            return (lib / f"{f.id}.png").read_bytes()
+
+        def set_public(self, _fid, _on):
+            pass
+
+    APP.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+    config.settings().set("gdrive/email", "you@example.com")
+    account = gdrive._account = gdrive.DriveAccount(store=None)
+    account.drive = SampleDrive()
+    win = DriveLibrary()
+    win.setAttribute(Qt.WA_DontShowOnScreen)
+    win.resize(900, 560)
+    win.show()
+
+    def wait(ready):
+        end = time.monotonic() + 20
+        while not ready():
+            if time.monotonic() > end:
+                raise SystemExit("the Drive window did not load")
+            APP.processEvents()
+            time.sleep(0.01)
+
+    def shoot(name):
+        APP.processEvents()
+        win.grab().save(str(lib / f"window-{name}.png"))
+    keep_alive = QTimer(interval=20, timeout=lambda: None)
+    keep_alive.start()
+    wait(lambda: win.grid.count() == len(files) and len(win._thumbs) == len(files))
+    shoot("open")
+    first, second = win._items["0"], win._items["3"]
+    first.setSelected(True)
+    shoot("picked")
+
+    def spot(item):
+        c = win.grid.visualItemRect(item).center()
+        return win.grid.viewport().mapTo(win, c)
+    e = win.edit_btn.mapTo(win, win.edit_btn.rect().center())
+    pts = [win.width(), win.height(), spot(first).x(), spot(first).y(), e.x(), e.y(), spot(second).x(), spot(second).y()]
+    win.file_replaced(files[0], QImage(str(lib / "approved.png")))
+    shoot("edited")
+    first.setSelected(False)
+    second.setSelected(True)
+    shoot("second")
+    menu = win.file_menu()
+    menu.ensurePolished()
+    menu.adjustSize()
+    off = next(a for a in menu.actions() if a.text() == "Turn Link Off")
+    menu.grab().save(str(lib / "menu0.png"))
+    menu.setActiveAction(off)
+    menu.grab().save(str(lib / "menu1.png"))
+    c = menu.actionGeometry(off).center()
+    pts += [c.x(), c.y(), menu.width(), menu.height()]
+    (lib / "spots.txt").write_text(" ".join(map(str, pts)))
+    win.set_link(False)
+    wait(lambda: "Link off" in second.text())
+    shoot("off")
 
 
 # ---------------------------------------------------------------- scenes
 
 CARD_SCALE = 1.35
 ED_SCALE = 1.1
+LIB_SCALE = 1.36
 
 
 class Film:
@@ -673,6 +826,9 @@ class Film:
         el = a.editor_logical
         self.ed_rect = QRectF(W / 2 - el.width() * ED_SCALE / 2, 500 - el.height() * ED_SCALE / 2,
                               el.width() * ED_SCALE, el.height() * ED_SCALE)
+        ll = a.lib_logical
+        self.lib_rect = QRectF(W / 2 - ll.width() * LIB_SCALE / 2, 505 - (ll.height() * LIB_SCALE + 44) / 2,
+                               ll.width() * LIB_SCALE, ll.height() * LIB_SCALE + 44)
         pl = a.panel_logical
         self.panel_rect = QRectF(REC.center().x() - pl.width() * 1.15 / 2, REC.bottom() + 26, pl.width() * 1.15,
                                  pl.height() * 1.15)
@@ -726,7 +882,8 @@ class Film:
             line_a = ease_out(prog(lt, 1.9, 2.5))
             self.tagline(p, "Screenshots for macOS, made with Python.", 875, line_a)
             small_a = ease_out(prog(lt, 2.3, 2.9))
-            self.tagline(p, "Capture  ·  Mark up  ·  Record  ·  Share", 930, small_a, 26, GRAY, "Medium")
+            self.tagline(p, "Free and open source  ·  github.com/pypy-studio-universe/PyShot", 930, small_a, 26, GRAY,
+                         "Medium")
         else:
             sc = lerp(0.54, 0.58, ease_out(prog(t, 0, 4.2)))
             self.a.logo.draw(p, QPointF(W / 2, 440), sc, t)
@@ -743,7 +900,8 @@ class Film:
         p.restore()
 
     # ------------------------------------------------ scenes 2–4: the desktop
-    def desktop_scene(self, p, t):
+    def desktop_scene(self, p, t, stage_only=False):
+        """`stage_only`: just the desktop and its card, without pointer and captions."""
         a = self.a
         in_editor = 9.2 <= t < 15.4
         ed_open = ease_io(prog(t, 9.25, 9.85))
@@ -869,11 +1027,13 @@ class Film:
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(QRectF(c.x() - 48 - 8 * x, c.y() - 20 - 6 * x, 96 + 16 * x, 40 + 12 * x), 12, 12)
                 p.restore()
+        if stage_only:
+            return
         # ---- captions
         caption(p, t, 4.85, 7.45, "Capture any area", "⌃⇧4")
         caption(p, t, 7.7, 9.4, "Quick Access keeps every shot at hand")
         caption(p, t, 10.0, 14.8, "Mark it up with the tools you know")
-        caption(p, t, 15.45, 16.45, "Saved. Ready to copy, drag or share.")
+        caption(p, t, 15.35, SHARE_AT, "Done. Now share it.")
         caption(p, t, 16.55, 20.9, "Record your screen as video or GIF", "⌃⇧6")
         # ---- pointer
         vis = prog(t, 4.6, 4.9) * (1 - prog(t, 20.85, 21.0))
@@ -888,6 +1048,126 @@ class Film:
             p.setOpacity(vis)
             cursor(p, pos, kind, press)
             p.restore()
+
+    # ------------------------------------------------ the sharing chapter
+    def share_scene(self, p, s):
+        """`s` seconds into the chapter. The desktop stands still; everything new is drawn on top."""
+        a, r0 = self.a, self.card_rect
+        self.desktop_scene(p, SHARE_AT, stage_only=True)
+        cloud = QPointF(r0.left() + a.card_cloud_pos.x() * CARD_SCALE, r0.top() + a.card_cloud_pos.y() * CARD_SCALE)
+        # ---- the card: hover, optimize, upload, done
+        if s < 1.05:
+            draw_image(p, a.card_annotated_hover, r0, ease_out(prog(s, 0.55, 0.7)))
+        elif s < 1.6:
+            draw_image(p, a.card_optimizing[int(20 * prog(s, 1.05, 1.55))], r0)
+        elif s < 2.9:
+            draw_image(p, a.card_uploading[int(20 * ease_io(prog(s, 1.65, 2.8)))], r0)
+        elif s < 4.6:
+            draw_image(p, a.card_copied, r0, 1 - prog(s, 4.3, 4.6))
+        # ---- the link arrives next to the card
+        la = ease_back(prog(s, 3.0, 3.45), 1.1) * (1 - ease_io(prog(s, 4.25, 4.55)))
+        if la > 0:
+            r = QRectF(r0.right() + 34 - (1 - la) * 40, r0.top() - 20, 560, 96)
+            p.save()
+            p.setOpacity(clamp(la))
+            shadow(p, r, 24, 1.1, 10)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("white"))
+            p.drawRoundedRect(r, 24, 24)
+            p.setBrush(QColor("#E3E8FF"))
+            p.drawEllipse(QPointF(r.left() + 52, r.center().y()), 28, 28)
+            draw_image(p, a.link_icon, QRectF(r.left() + 36, r.center().y() - 16, 32, 32))
+            p.setPen(INK)
+            p.setFont(font(26))
+            p.drawText(QPointF(r.left() + 98, r.top() + 46), "drive.google.com/file/d/1aB…")
+            p.setPen(GRAY)
+            p.setFont(font(20, "Medium"))
+            p.drawText(QPointF(r.left() + 98, r.top() + 76), "Anyone with the link can view")
+            p.restore()
+        # ---- the Google Drive window
+        tile, edit, tile2 = (QPointF(self.lib_rect.left() + q.x() * LIB_SCALE, self.lib_rect.top() + 44 + q.y() * LIB_SCALE)
+                             for q in (a.lib_tile, a.lib_edit, a.lib_tile2))
+        off = tile2 + QPointF(3 + min(60, a.menu_off.x()) * LIB_SCALE, 3 + a.menu_off.y() * LIB_SCALE)
+        stamp, done = self.ed_pt(a.redo_pos), self.ed_pt(a.done_pos)
+        up, down = ease_io(prog(s, 4.5, 5.05)), ease_io(prog(s, 13.3, 13.8))
+        shown = up * (1 - down)
+        if shown > 0:
+            draw_image(p, a.blurred, QRectF(0, 0, W, H), shown)
+            p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, int(70 * shown)))
+            r = self.lib_rect
+            m = 0.94 + 0.06 * shown
+            frame = QRectF(r.center().x() - r.width() * m / 2, r.center().y() - r.height() * m / 2 + (1 - shown) * 30,
+                           r.width() * m, r.height() * m)
+            shadow(p, frame, 20, shown * 1.6, 20)
+            p.save()
+            p.setOpacity(clamp(shown * 1.4))
+            body = QPainterPath()
+            body.addRoundedRect(frame, 20, 20)
+            p.setClipPath(body)
+            bar = 44 * m
+            p.fillRect(frame, QColor("#2B2B2D"))
+            p.setPen(Qt.NoPen)
+            for i, col in enumerate(("#FF5F57", "#FEBC2E", "#28C840")):
+                p.setBrush(QColor(col))
+                p.drawEllipse(QPointF(frame.left() + 26 + 24 * i, frame.top() + bar / 2), 7.5, 7.5)
+            p.setPen(QColor("#DADADF"))
+            p.setFont(font(18))
+            p.drawText(QRectF(frame.left(), frame.top(), frame.width(), bar), Qt.AlignCenter, "PyShot — Google Drive")
+            inside = frame.adjusted(0, bar, 0, 0)
+            before = now = None
+            for start, name in ((0, "open"), (6.0, "picked"), (9.3, "edited"), (11.2, "second"), (12.05, "off")):
+                if s >= start:
+                    before, now, x = now, name, ease_out(prog(s, start, start + 0.2))
+            if x < 1 and before:
+                draw_image(p, a.lib[before], inside)
+            draw_image(p, a.lib[now], inside, x if before else 1)
+            p.setClipping(False)
+            p.setPen(QPen(QColor(255, 255, 255, 40), 1.2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(frame, 20, 20)
+            p.restore()
+            # the right-click menu
+            ma = ease_out(prog(s, 11.25, 11.35)) * (1 - prog(s, 12.05, 12.2))
+            if ma > 0:
+                mr = QRectF(tile2.x() + 3, tile2.y() + 3, a.menu_logical.width() * LIB_SCALE,
+                            a.menu_logical.height() * LIB_SCALE)
+                shadow(p, mr, 12, ma)
+                draw_image(p, a.menus[s >= 11.7], mr, ma)
+            # the Markup editor grows out of the picture and shrinks back into it
+            eo, ec = ease_io(prog(s, 7.15, 7.65)), ease_io(prog(s, 9.2, 9.7))
+            if 0 < eo and ec < 1:
+                small = QRectF(tile.x() - 95, tile.y() - 60, 190, 120)
+                er = lerp_rect(small, self.ed_rect, eo * (1 - ec))
+                op = clamp(eo * 3) * (1 - clamp((ec - 0.65) / 0.35))
+                shadow(p, er, 26 * er.width() / self.ed_rect.width(), op * 1.6, 20)
+                typed = ease_out(prog(s, 8.25, 8.45))
+                draw_image(p, a.redo_before if typed < 1 else a.redo_after, er, op)
+                if 0 < typed < 1:
+                    draw_image(p, a.redo_after, er, op * typed)
+            ha = ease_out(prog(s, 9.7, 9.9)) * (1 - prog(s, 10.75, 11.0))
+            hr = QRectF(W / 2 - a.hud_logical.width() * 0.7, r.center().y() - a.hud_logical.height() * 0.7,
+                        a.hud_logical.width() * 1.4, a.hud_logical.height() * 1.4)
+            draw_image(p, a.hud_updated, hr, ha)
+        # ---- captions
+        caption(p, s, 0.1, 2.75, "Share it with your own Google Drive")
+        caption(p, s, 2.95, 4.5, "The link is on your clipboard")
+        caption(p, s, 4.95, 6.6, "Everything you shared, in one place")
+        caption(p, s, 6.75, 10.95, "Edit it, and the link stays the same")
+        caption(p, s, 11.1, 13.4, "Turn a link off or delete it any time")
+        # ---- pointer
+        keys = [(0.0, QPointF(1240, 700)), (0.75, cloud), (4.6, cloud), (5.85, tile), (6.25, tile), (6.9, edit),
+                (7.3, edit), (8.05, stamp), (8.45, stamp), (9.0, done), (9.35, done), (10.9, tile2), (11.4, tile2),
+                (11.8, off), (12.4, off), (13.8, QPointF(1240, 700))]
+        pos = keys[-1][1]
+        for (t0, p0), (t1, p1) in zip(keys, keys[1:]):
+            if t0 <= s <= t1:
+                pos = lerp_pt(p0, p1, ease_io(prog(s, t0, t1)))
+                break
+        press = 0.0
+        for ct, c in ((1.0, cloud), (5.98, tile), (7.05, edit), (8.2, stamp), (9.15, done), (11.2, tile2), (12.0, off)):
+            click_ring(p, c, prog(s, ct, ct + 0.4), INK if ct in (1.0, 8.2) else QColor("white"))
+            press = max(press, 1 - abs(s - ct) / 0.12) if abs(s - ct) < 0.12 else press
+        cursor(p, pos, "arrow", press)
 
     def cards(self, p, t):
         a = self.a
@@ -1023,6 +1303,17 @@ class Film:
 
     # ------------------------------------------------ the timeline
     def frame(self, t) -> QImage:
+        """`t` is a time of the finished film; the older scenes keep their own clock."""
+        if SHARE_AT <= t < SHARE_AT + SHARE_LEN:
+            img = QImage(W, H, QImage.Format_RGB32)
+            p = QPainter(img)
+            p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
+            self.share_scene(p, t - SHARE_AT)
+            p.end()
+            return img
+        return self.story(t if t < SHARE_AT else t - SHARE_LEN)
+
+    def story(self, t) -> QImage:
         img = QImage(W, H, QImage.Format_RGB32)
         p = QPainter(img)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
@@ -1058,7 +1349,7 @@ class Film:
             self.logo_scene(p, t, outro=True)
             if t < 29.65:
                 self.blend(p, lambda q: self.shortcuts_scene(q, t), 1 - ease_io(prog(t, 29.25, 29.65)))
-            fade = prog(t, 32.3, DUR)
+            fade = prog(t, 32.3, 33.0)
             if fade > 0:
                 p.fillRect(QRectF(0, 0, W, H), QColor(PAPER.red(), PAPER.green(), PAPER.blue(), int(255 * fade)))
         p.end()
@@ -1093,8 +1384,9 @@ def synth_audio(path: Path):
     out = np.zeros(n)
     rng = np.random.default_rng(7)
     # warm pad: four chords with long cross-fades
-    chords = [(0.0, (48, 55, 59, 62, 64)), (8.25, (45, 52, 55, 59, 60)), (16.5, (41, 48, 52, 55, 57)),
-              (24.75, (43, 50, 55, 59, 62)), (29.4, (36, 48, 55, 59, 64))]
+    chords = [(0.0, (48, 55, 59, 62, 64)), (8.25, (45, 52, 55, 59, 60)), (SHARE_AT, (41, 48, 52, 55, 57)),
+              (SHARE_AT + 4.6, (43, 50, 55, 59, 62)), (SHARE_AT + 9.4, (45, 52, 55, 59, 64)),
+              (at(17.5), (41, 48, 52, 55, 57)), (at(24.75), (43, 50, 55, 59, 62)), (at(29.4), (36, 48, 55, 59, 64))]
     for i, (start, notes) in enumerate(chords):
         end = chords[i + 1][0] if i + 1 < len(chords) else DUR
         env = np.clip((t - start + 0.6) / 1.2, 0, 1) * np.clip((end + 0.6 - t) / 1.2, 0, 1)
@@ -1162,21 +1454,35 @@ def synth_audio(path: Path):
     tick(14.55)
     whoosh(14.85, 0.6, 0.035)
     pop(15.3)
-    tick(17.27)
+    share = SHARE_AT
+    tick(share + 1.0)
+    whoosh(share + 1.6, 1.2, 0.025)
+    chime(share + 2.9, note_hz(84), 0.08, 0.7)
+    chime(share + 3.02, note_hz(88), 0.06, 0.7)
+    pop(share + 3.1, 0.06)
+    whoosh(share + 4.45, 0.6, 0.04)
+    for click in (5.98, 7.05, 9.15, 11.2, 12.0):
+        tick(share + click, 0.055)
+    whoosh(share + 7.1, 0.6, 0.035)
+    pop(share + 8.25, 0.06)
+    whoosh(share + 9.15, 0.6, 0.03)
+    chime(share + 9.75, note_hz(86), 0.06, 0.6)
+    whoosh(share + 13.25, 0.55, 0.035)
+    tick(at(17.27))
     for k in range(3):
-        tick(17.5 + 0.27 * k, 0.07, 880)
-    tick(18.3, 0.09, 1320)
-    tick(18.75, 0.05)
-    tick(19.35, 0.05)
-    tick(20.2, 0.08, 990)
-    pop(20.8)
-    whoosh(20.95, 0.7, 0.05)
+        tick(at(17.5) + 0.27 * k, 0.07, 880)
+    tick(at(18.3), 0.09, 1320)
+    tick(at(18.75), 0.05)
+    tick(at(19.35), 0.05)
+    tick(at(20.2), 0.08, 990)
+    pop(at(20.8))
+    whoosh(at(20.95), 0.7, 0.05)
     for i in range(6):
-        tick(21.55 + 0.13 * i, 0.025, 1600)
+        tick(at(21.55) + 0.13 * i, 0.025, 1600)
     for i in range(3):
-        key(26.25 + 0.16 * i)
+        key(at(26.25) + 0.16 * i)
     for i, m in enumerate((72, 76, 79, 84)):
-        chime(29.6 + 0.12 * i, note_hz(m), 0.08, 1.4)
+        chime(at(29.6) + 0.12 * i, note_hz(m), 0.08, 1.4)
     fade = np.clip(t / 0.6, 0, 1) * np.clip((DUR - t) / 1.4, 0, 1)
     out *= fade
     out *= 0.89 / (np.abs(out).max() + 1e-9)
@@ -1191,25 +1497,33 @@ def synth_audio(path: Path):
 
 # ---------------------------------------------------------------- main
 
-def render_video(out: Path):
+def render_part(first: int, last: int, out: Path):
     film = Film(Assets())
-    out.parent.mkdir(parents=True, exist_ok=True)
-    audio = Path(_TMP.name) / "intro.wav"
-    synth_audio(audio)
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}",
-           "-framerate", str(FPS), "-i", "-", "-i", str(audio), "-map", "0:v", "-map", "1:a",
-           "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-profile:v", "high",
-           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", str(out)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    frames = int(DUR * FPS)
-    for i in range(frames):
-        img = film.frame(i / FPS)
-        proc.stdin.write(bytes(img.constBits()))
-        if i % 90 == 0:
-            print(f"  frame {i}/{frames}", flush=True)
+    proc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}",
+                             "-framerate", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                             "-pix_fmt", "yuv420p", "-profile:v", "high", str(out)], stdin=subprocess.PIPE)
+    for i in range(first, last):
+        proc.stdin.write(bytes(film.frame(i / FPS).constBits()))
     proc.stdin.close()
     if proc.wait() != 0:
         raise SystemExit("ffmpeg failed")
+
+
+def render_video(out: Path):
+    tmp = Path(_TMP.name)
+    frames = round(DUR * FPS)
+    cuts = [round(frames * k / WORKERS) for k in range(WORKERS + 1)]
+    parts = [tmp / f"part{k}.mp4" for k in range(WORKERS)]
+    jobs = [subprocess.Popen([sys.executable, __file__, "--part", str(a), str(b), str(part)])
+            for a, b, part in zip(cuts, cuts[1:], parts)]
+    synth_audio(tmp / "intro.wav")
+    if any([job.wait() for job in jobs]):
+        raise SystemExit("a part could not be rendered")
+    (tmp / "parts.txt").write_text("".join(f"file '{part}'\n" for part in parts))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(tmp / "parts.txt"),
+                    "-i", str(tmp / "intro.wav"), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a",
+                    "192k", "-movflags", "+faststart", "-shortest", str(out)], check=True)
     print("wrote", out)
 
 
@@ -1225,5 +1539,9 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] == "--stills":
         render_stills(Path(args[1]), [float(x) for x in args[2:]])
+    elif args and args[0] == "--drive-window":
+        photograph_drive_window(Path(args[1]))
+    elif args and args[0] == "--part":
+        render_part(int(args[1]), int(args[2]), Path(args[3]))
     else:
         render_video(Path(args[0]) if args else ROOT / "media" / "pyshot-intro.mp4")

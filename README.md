@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4"><img src="docs/images/preview.gif" alt="PyShot capturing an area, marking it up and recording a GIF" width="800"></a>
+  <a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4"><img src="docs/images/preview.gif" alt="PyShot capturing an area, marking it up and sharing it with a Google Drive link" width="800"></a>
 </p>
 
-<p align="center"><a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4">Download the full 33-second intro with sound</a> (MP4, 3.7 MB)</p>
+<p align="center"><a href="https://github.com/pypy-studio-universe/PyShot/raw/main/media/pyshot-intro.mp4">Download the full 47-second intro with sound</a> (MP4, 5.8 MB)</p>
 
 PyShot lives in the menu bar. Every capture appears as a small **Quick Access card on the left side of
 the screen**, where you can copy it, save it, drag it into another app, mark it up, pin it or upload it.
@@ -33,9 +33,10 @@ the screen**, where you can copy it, save it, drag it into another app, mark it 
 - **Record** an area or the full screen as **MP4 or GIF**, then trim it
 - **Pin** a screenshot above all other windows
 - **Hide desktop icons** with one click
-- **Upload** to your own server and get the link on your clipboard
+- **Share with a link** through your Google Drive, where you can edit or delete it later, or your own server
 
-Captures stay on your Mac. PyShot only uploads something when you set up a server and click upload.
+Captures stay on your Mac. PyShot only uploads after you connect Google Drive or your own server, and then only
+when you click upload or turn on **Upload and copy link** in Preferences.
 
 ## Install
 
@@ -71,6 +72,13 @@ The app uses the code in this folder, so build it again if you move the folder.
 macOS asks for permission on your first capture. Turn PyShot on in **System Settings → Privacy & Security →
 Screen & System Audio Recording**, then quit PyShot and open it again.
 
+**Updating from an earlier version?** Run these in the PyShot folder, then quit PyShot and open it again:
+
+```bash
+git pull
+.venv/bin/pip install -r requirements.txt
+```
+
 > To run PyShot without building the app, use `./run.sh`. macOS then asks for the permission for your
 > terminal instead of PyShot.
 
@@ -94,11 +102,11 @@ The capture slides in at the bottom left. Move the pointer over it to see its bu
 
 | Do this | To |
 |---|---|
-| Click **Copy** or **Save** | Copy the capture, or save it to the Desktop |
+| Click **Copy** or **Save** | Copy the capture, or save it to your `py-shot` folder |
 | Drag the card | Drop the file into any app |
 | Click the pencil, or double-click the card | Open the Markup editor |
 | Click the pin | Keep the capture on top of other windows |
-| Click the cloud | Upload it and copy the link ([setup](#upload-to-your-own-server)) |
+| Click the cloud | Upload it and copy the link ([setup](#share-with-a-link)) |
 | Click **×** | Close the card |
 
 ### 3. Mark it up
@@ -154,9 +162,19 @@ You can change the global shortcuts in **Preferences → Shortcuts**.
 
 ## More
 
-### Upload to your own server
+### Share with a link
 
-PyShot has no built-in host. In **Preferences → Cloud**, enter the URL of a server that accepts a
+**Google Drive.** Sign in with Google once in **Preferences → Cloud** ([setup guide](docs/google-drive.md)). After
+that, the cloud button uploads a capture and copies its link. By default, anyone with the link can view the capture.
+**Google Drive Uploads…** in the menu lists everything you shared. You can edit an image there without changing its
+link, rename it, turn its link off or delete it. PyShot can only reach files it uploaded.
+
+![The Google Drive window with the menu to turn a link off](docs/images/share.jpg)
+
+To upload less, turn on **Optimize images** or **Optimize videos** on the same page. Your original files don't change.
+If your Drive is full or the network is weak, PyShot tells you and offers to try again.
+
+**Your own server.** Set **Upload to** to **My own server** and enter the URL of a server that accepts a
 `multipart/form-data` POST and replies with a link, as plain text or JSON. You can also set the file field,
 extra headers and the JSON key that holds the link. Headers are stored unencrypted in PyShot's settings file,
 so use a token made only for uploads.
@@ -174,7 +192,10 @@ These commands control the running app, so you can use them from Raycast, Alfred
 
 ### Where files are kept
 
-- Captures: `~/Library/Application Support/PyShot/Captures`, until you save them
+- Saved images: `~/py-shot/screenshot/images`
+- Saved videos and GIFs: `~/py-shot/screenshot/videos`
+- In Google Drive: the same two folders, in My Drive
+- Captures you haven't saved: `~/Library/Application Support/PyShot/Captures`
 - Settings: `~/Library/Preferences/com.pyshot.PyShot.plist`
 
 ### If something doesn't work
@@ -211,4 +232,4 @@ so reports are useful.
 [PyObjC](https://pyobjc.readthedocs.io/) (MIT) and [NumPy](https://numpy.org/) (BSD), which are installed
 separately under their own licenses.
 
-PyShot is an independent project. It is not affiliated with or endorsed by Apple.
+PyShot is an independent project. It is not affiliated with or endorsed by Apple or Google.
